@@ -1,86 +1,88 @@
 # DemoCodeForSkipSeries (SkipComputing & SkipDisk Demo)
 
-本仓库为以下两篇论文核心思想的开源 Demo 实现：
+This repository provides an open-source demo implementation of the core ideas behind the following two papers:
 
-- **SkipComputing**: Ziwen Song, Bin Wang, and Xiaochun Yang. *Accelerating High-Dimensional ANN Search via Skipping Redundant Distance Computations*. Proceedings of the ACM on Management of Data (PACMMOD), Vol. 3, No. 6, pp. 1–29, Dec. 2025. [[DOI](https://doi.org/10.1145/3769753)]
+- **SkipComputing**: Ziwen Song, Bin Wang, and Xiaochun Yang. *Accelerating High-Dimensional ANN Search via Skipping Redundant Distance Computations*. *Proceedings of the ACM on Management of Data (PACMMOD)*, Vol. 3, No. 6, pp. 1–29, Dec. 2025. [[DOI](https://doi.org/10.1145/3769753)]
 - **SkipDisk**: Ziwen Song, Bin Wang, Xiaochun Yang, and Junhua Zhang. *Low-Latency Out-of-Core ANN Search in High-Dimensional Space*. arXiv:2605.05787, May 2026. [[arXiv](https://arxiv.org/abs/2605.05787)]
 
-> **说明**：由于作者原始研究代码库仍包含多项正在推进的新工作，本仓库优先公开两篇论文中具有代表性的 **PCA 导航与跳过冗余距离计算 / 磁盘 I/O** 核心检索路径（磁盘版 `disk`、内存版 `memory` 以及 PCA+PQ 内存版 `pq-memory`），方便学术界与工业界研究者直接复现核心流程，并在此基础上进一步扩展论文中的更多优化组件。
+> **Note**: Because the authors' full research codebase still involves ongoing and unpublished work, this repository releases a clean, self-contained demo covering the core **PCA-guided navigation and redundant distance / disk I/O skipping** search paths (`disk`, `memory`, and `pq-memory`). It is intended to help researchers and practitioners reproduce the core workflow and build additional components from the papers on top of it.
 
 ---
 
-## 保留的搜索方法
+## Included Search Modes
 
-`DiskANN/` 用于构建 Vamana 图索引、PCA 导航数据与 PQ 数据；`SkipDisk/` 负责加载索引并执行搜索。
+`DiskANN/` is used to build the Vamana graph index, PCA navigation data, and PQ data; `SkipDisk/` loads the index and executes search.
 
-| 模式 | 图遍历距离 | 候选重排数据来源 | SSD 查询 I/O |
+| Mode | Graph Traversal Distance | Candidate Reranking Source | SSD Query I/O |
 |---|---|---|---|
-| `disk` | 内存中的 PCA 导航向量，前缀维距离作为下界 | 从 `*_data_sector.bin` 读取的磁盘向量 | 有 |
-| `memory` | 内存中的 PCA 导航向量，前缀维距离作为下界 | `base.bin` 中预加载的原始向量 | 无 |
-| `pq-memory` | PCA 子空间上训练的 PQ 码和码本 | `base.bin` 中预加载的原始向量 | 无 |
+| `disk` | In-memory PCA navigation vectors (prefix distance as lower bound) | Disk vectors read from `*_data_sector.bin` | Yes |
+| `memory` | In-memory PCA navigation vectors (prefix distance as lower bound) | Original vectors preloaded from `base.bin` | No |
+| `pq-memory` | PQ codes and codebooks trained on the PCA subspace | Original vectors preloaded from `base.bin` | No |
 
-对应实现：
+Corresponding implementations:
 
 - `SkipDisk/src/search/skipdisk_pca_search.cpp`
 - `SkipDisk/src/search/pca_memory_search.cpp`
 - `SkipDisk/src/search/pca_pq_memory_search.cpp`
 
-三个模式共用 `SkipDisk/tests/search_pca_index.cpp` 入口。
+All three modes share the unified CLI entry point `SkipDisk/tests/search_pca_index.cpp`.
 
-## 目录结构
+## Directory Structure
 
 ```text
 .
-├── DiskANN/                     # 图索引、PCA 数据与 PQ 数据构建工具
+├── DiskANN/                     # Graph index, PCA data, and PQ builders
 ├── SkipDisk/
-│   ├── include/                 # 公共索引和距离接口
-│   ├── src/search/              # 三种 PCA 方法及动态索引依赖的基础搜索
+│   ├── include/                 # Shared index and distance interfaces
+│   ├── src/search/              # The three PCA search modes and base search routines
 │   ├── tests/search_pca_index.cpp
-│   └── tests/utils/             # 数据格式和 ground-truth 工具
+│   └── tests/utils/             # Data format and ground-truth utilities
+├── tools/
+│   └── pca_diskann_pipeline.py  # End-to-end build & search pipeline
 └── README.md
 ```
 
-`beam_search.cpp` 和 `pipe_search.cpp` 是动态索引模块依赖的公共基础搜索，不作为 PCA 实验版本暴露在统一 CLI 中。
+`beam_search.cpp` and `pipe_search.cpp` are base search routines required by the dynamic index module and are not exposed as PCA experimental modes in the unified CLI.
 
-## 构建
+## Build
 
-依赖 Ubuntu 22.04+、C++17、OpenMP、BLAS/MKL、tcmalloc（`libgoogle-perftools-dev`）、Boost（`libboost-program-options-dev`）、Python 3、NumPy，以及 `SkipDisk/third_party/liburing`。
+Requirements: Ubuntu 22.04+, C++17, OpenMP, BLAS/MKL, tcmalloc (`libgoogle-perftools-dev`), Boost (`libboost-program-options-dev`), Python 3, NumPy, and `SkipDisk/third_party/liburing`.
 
-首次克隆后先编译内置 `liburing`（或使用系统 `liburing-dev`），再编译 `DiskANN` 与 `SkipDisk`：
+After cloning the repository, build the bundled `liburing` (or use system `liburing-dev`), then build `DiskANN` and `SkipDisk`:
 
 ```bash
-# 1. 编译 liburing
+# 1. Build liburing
 cd SkipDisk/third_party/liburing
 ./configure && make -j
 cd ../../..
 
-# 2. 编译 DiskANN（图索引、PQ 与导航图转换工具）
+# 2. Build DiskANN (graph index, PQ, and navigation graph conversion tools)
 cmake -S DiskANN -B DiskANN/build -DCMAKE_BUILD_TYPE=Release
 cmake --build DiskANN/build -j --target build_disk_index build_pq index_partition
 
-# 3. 编译 SkipDisk（搜索入口与真值工具）
+# 3. Build SkipDisk (search executable and ground-truth utility)
 cmake -S SkipDisk -B SkipDisk/build -DCMAKE_BUILD_TYPE=Release
 cmake --build SkipDisk/build -j --target search_pca_index compute_groundtruth
 ```
 
-搜索程序生成在：
+The search executable is generated at:
 
 ```text
 SkipDisk/build/tests/search_pca_index
 ```
 
-## 一体化构建与查询
+## End-to-End Build and Search Pipeline
 
-`tools/pca_diskann_pipeline.py` 是独立的端到端入口，按顺序完成：
+`tools/pca_diskann_pipeline.py` provides a standalone end-to-end entry point that runs the following stages in order:
 
-1. 校验并读取 DiskANN `float32 .bin` 数据；
-2. 分块拟合完整 PCA，并生成 `pcamean.bin`、`3.bin` 和 PCA 基础数据；
-3. 用原始向量构建 DiskANN 图；
-4. 根据所选模式生成磁盘 PCA 数据、内存 PCA 导航图及 PCA+PQ 索引；
-5. 可选生成精确 ground truth；
-6. 串行执行 `disk`、`memory`、`pq-memory` 查询。
+1. Validate and read DiskANN `float32 .bin` datasets;
+2. Fit full PCA in chunks and generate `pcamean.bin`, `3.bin`, and PCA-transformed base vectors;
+3. Build the DiskANN Vamana graph on the original vectors;
+4. Generate disk PCA data, in-memory PCA navigation graph, and/or PCA+PQ index according to the selected modes;
+5. Optionally compute exact ground truth;
+6. Run `disk`, `memory`, and/or `pq-memory` search serially.
 
-执行完整流程示例（将 `/path/to/data` 与 `<dataset>` 替换为你的数据集目录与名称）：
+Example end-to-end run (replace `/path/to/data` and `<dataset>` with your dataset directory and name):
 
 ```bash
 ./tools/pca_diskann_pipeline.py all \
@@ -93,7 +95,7 @@ SkipDisk/build/tests/search_pca_index
   --search-L 50,100,200
 ```
 
-默认会复用已经完整存在的中间结果，适合大数据任务断点续跑；`--force` 会重新执行各阶段。若项目尚未编译，可加 `--build-projects`。当已有 CMake 缓存来自其他源码目录时，使用新的构建目录：
+By default, completed intermediate artifacts are reused automatically to support resuming large runs; pass `--force` to rebuild all stages. If the C++ projects have not been compiled yet, pass `--build-projects`. When an existing CMake cache comes from a different source directory, specify fresh build directories:
 
 ```bash
 ./tools/pca_diskann_pipeline.py all \
@@ -104,28 +106,28 @@ SkipDisk/build/tests/search_pca_index
   --skipdisk-build-dir SkipDisk/build-pipeline
 ```
 
-也可单独运行 `build` 或 `search` 阶段。没有 truth 文件时查询仍可运行，但不会输出 recall；加 `--compute-truth` 会调用精确 KNN 工具生成真值。每次成功运行都会写入 `<index_prefix>_pipeline.json`，记录数据、索引和主要参数；可用 `--manifest PATH` 改到其他位置。
+You can also run only the `build` or `search` stage. Search can run without a ground-truth file (recall will be omitted); pass `--compute-truth` to generate exact K-NN ground truth automatically. Each successful run writes a manifest to `<index_prefix>_pipeline.json` (override with `--manifest PATH`).
 
-## 输入文件
+## Input Files
 
-通用文件：
+Common files:
 
-- `QUERY.bin`：查询向量，DiskANN `.bin` 格式 `[uint32 n, uint32 d, float32 data...]`。
-- `PCA_DIR/pcamean.bin`：PCA 均值。
-- `PCA_DIR/3.bin`：PCA 投影矩阵。
-- `PREFIX_data_sector.bin`：磁盘模式的向量数据。
-- `PREFIX_navi_graph.index`：未量化 PCA 导航图，供 `disk` 和 `memory` 使用。
-- `BASE.bin`：内存模式用于精确重排的原始向量。
+- `QUERY.bin`: Query vectors in DiskANN `.bin` format (`[uint32 n, uint32 d, float32 data...]`).
+- `PCA_DIR/pcamean.bin`: PCA mean vector.
+- `PCA_DIR/3.bin`: PCA projection matrix.
+- `PREFIX_data_sector.bin`: Sector-aligned PCA vector data and index metadata.
+- `PREFIX_navi_graph.index`: Unquantized PCA navigation graph used by `disk` and `memory` modes.
+- `BASE.bin`: Original base vectors preloaded in memory for exact reranking in memory modes.
 
-`pq-memory` 额外需要：
+Additional files required by `pq-memory`:
 
-- `PREFIX_navi_bit_graph.index`：量化 PCA 导航图及邻接表。
-- `PREFIX_navi_pq_pivots.bin`：PCA 子空间 PQ 码本。
-- `PREFIX_navi_pq_compressed.bin`：PCA 子空间 PQ 编码。
+- `PREFIX_navi_bit_graph.index`: Quantized PCA navigation graph and adjacency lists.
+- `PREFIX_navi_pq_pivots.bin`: PQ codebooks trained on the PCA navigation subspace.
+- `PREFIX_navi_pq_compressed.bin`: PQ codes on the PCA navigation subspace.
 
-推荐由 `tools/pca_diskann_pipeline.py` 一次性生成；它在底层复用 DiskANN 构建器和 `index_partition` 转换工具。
+Using `tools/pca_diskann_pipeline.py` is recommended to generate all files automatically via the DiskANN builders and `index_partition`.
 
-## 运行
+## Running Search Directly
 
 ```text
 search_pca_index <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir> \
@@ -133,42 +135,42 @@ search_pca_index <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir> \
   <L1[,L2,...]> [L3 ...]
 ```
 
-示例：
+Examples:
 
 ```bash
-# PCA 磁盘版：重排向量从 SSD 读取，base 参数用 -
+# Disk PCA mode: rerank candidates read from SSD (pass - for base.bin)
 SkipDisk/build/tests/search_pca_index \
   disk /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin - 10 32 8 50,100,200
 
-# PCA 内存版：原始向量预加载到内存
+# In-memory PCA mode: original vectors preloaded in RAM
 SkipDisk/build/tests/search_pca_index \
   memory /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin /data/sift_base.bin 10 32 8 50,100,200
 
-# PCA 后 PQ 量化版：PQ 用于图遍历，原始内存向量用于精确重排
+# In-memory PCA+PQ mode: PQ traversal with exact reranking on original in-memory vectors
 SkipDisk/build/tests/search_pca_index \
   pq-memory /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin /data/sift_base.bin 10 32 8 50,100,200
 ```
 
-不计算 recall 时将 truth 参数设为 `-`。所有 `L` 必须大于或等于 `K`。`loader_threads` 只用于索引加载和查询缓冲区初始化；三种模式的查询循环均为串行；`AvgLat` 使用整个查询循环的 wall-clock 时间除以查询数。
+Set `<truth.bin|->` to `-` to skip recall evaluation. Every `L` must satisfy `L >= K`. `loader_threads` is used only for index loading and query buffer initialization; the query loop itself runs serially in all three modes, and `AvgLat(us)` reports wall-clock time over the query loop divided by the number of queries.
 
-## 数据流
+## Data Flow
 
 ```text
 query.bin
    │
-   ├── 减 PCA 均值并乘投影矩阵
+   ├── Subtract PCA mean & multiply by projection matrix
    │
-   ├── disk ────── PCA 下界遍历 ── SSD 读取候选 ── 精确重排
-   ├── memory ──── PCA 下界遍历 ── 内存原向量 ──── 精确重排
-   └── pq-memory ─ PCA+PQ 遍历 ─── 内存原向量 ──── 精确重排
+   ├── disk ────── PCA lower-bound traversal ── Read candidates from SSD ── Exact reranking
+   ├── memory ──── PCA lower-bound traversal ── In-memory base vectors ─── Exact reranking
+   └── pq-memory ─ PCA+PQ traversal ─────────── In-memory base vectors ─── Exact reranking
 ```
 
 ## Citation
 
-如果本仓库代码或论文思路对你的研究有所帮助，欢迎引用以下论文：
+If you find this repository or our papers helpful in your research, please consider citing:
 
 ```bibtex
 @article{song2025skipcomputing,
