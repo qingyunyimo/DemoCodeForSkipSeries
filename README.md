@@ -1,6 +1,9 @@
 # DemoCodeForSkipSeries (SkipComputing & SkipDisk Demo)
 
-本仓库为 **SkipComputing** 与 **SkipDisk**（[*Low Latency Out-of-Core ANN Search in High Dimensional Space*](https://github.com/qingyunyimo)）两篇论文核心思想的开源 Demo 实现。
+本仓库为以下两篇论文核心思想的开源 Demo 实现：
+
+- **SkipComputing**: Ziwen Song, Bin Wang, and Xiaochun Yang. *Accelerating High-Dimensional ANN Search via Skipping Redundant Distance Computations*. Proceedings of the ACM on Management of Data (PACMMOD), Vol. 3, No. 6, pp. 1–29, Dec. 2025. [[DOI](https://doi.org/10.1145/3769753)]
+- **SkipDisk**: Ziwen Song, Bin Wang, Xiaochun Yang, and Junhua Zhang. *Low-Latency Out-of-Core ANN Search in High-Dimensional Space*. arXiv:2605.05787, May 2026. [[arXiv](https://arxiv.org/abs/2605.05787)]
 
 > **说明**：由于作者原始研究代码库仍包含多项正在推进的新工作，本仓库优先公开两篇论文中具有代表性的 **PCA 导航与跳过冗余距离计算 / 磁盘 I/O** 核心检索路径（磁盘版 `disk`、内存版 `memory` 以及 PCA+PQ 内存版 `pq-memory`），方便学术界与工业界研究者直接复现核心流程，并在此基础上进一步扩展论文中的更多优化组件。
 
@@ -161,4 +164,34 @@ query.bin
    ├── disk ────── PCA 下界遍历 ── SSD 读取候选 ── 精确重排
    ├── memory ──── PCA 下界遍历 ── 内存原向量 ──── 精确重排
    └── pq-memory ─ PCA+PQ 遍历 ─── 内存原向量 ──── 精确重排
+```
+
+## Citation
+
+如果本仓库代码或论文思路对你的研究有所帮助，欢迎引用以下论文：
+
+```bibtex
+@article{song2025skipcomputing,
+  author    = {Ziwen Song and Bin Wang and Xiaochun Yang},
+  title     = {Accelerating High-Dimensional ANN Search via Skipping Redundant Distance Computations},
+  journal   = {Proceedings of the ACM on Management of Data},
+  volume    = {3},
+  number    = {6},
+  pages     = {1--29},
+  year      = {2025},
+  month     = dec,
+  publisher = {ACM},
+  doi       = {10.1145/3769753},
+  url       = {https://doi.org/10.1145/3769753}
+}
+
+@misc{song2026skipdisk,
+  author        = {Ziwen Song and Bin Wang and Xiaochun Yang and Junhua Zhang},
+  title         = {Low-Latency Out-of-Core ANN Search in High-Dimensional Space},
+  year          = {2026},
+  eprint        = {2605.05787},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.DB},
+  url           = {https://arxiv.org/abs/2605.05787}
+}
 ```
