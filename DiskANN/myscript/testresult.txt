@@ -1,0 +1,11 @@
+Finished writing 52019204096B
+Writing bin: /mnt/nvm_data/guest04_data/bigdata/datacomp/diskann_datacomp_disk.index
+bin: #pts = 9, #dims = 1, size = 80B
+Finished writing bin.
+Output disk index file written to /mnt/nvm_data/guest04_data/bigdata/datacomp/diskann_datacomp_disk.index
+Finished writing 52019204096B
+Time for generating disk layout: 89.838226 seconds
+Opened: /mnt/nvm_data/guest04_data/bigdata/datacomp/datacomp_base.bin, size: 39014400008, cache_size: 67108864
+Loading base /mnt/nvm_data/guest04_data/bigdata/datacomp/datacomp_base.bin. #points: 12700000. #dim: 768.
+Wrote 99867 points to sample file: /mnt/nvm_data/guest04_data/bigdata/datacomp/diskann_datacomp_sample_data.bin
+Indexing time: 13480.9

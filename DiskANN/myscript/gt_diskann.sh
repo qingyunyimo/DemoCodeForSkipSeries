@@ -1,0 +1,2 @@
+data='openai'
+./build/apps/utils/compute_groundtruth  --data_type float --dist_fn l2 --base_file /mnt/nvme/${data}/${data}_base.bin --query_file  /mnt/nvme/${data}/${data}_query.bin --gt_file /mnt/nvme/${data}/${data}_groundtruth.bin --K 100

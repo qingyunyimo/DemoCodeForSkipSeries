@@ -1,0 +1,30 @@
+# Build directories
+build/
+build-*/
+out/
+cmake-build-*/
+
+# Compiled artifacts
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Editor / OS
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Nested external submodule (Linux uses system libtcmalloc / libgoogle-perftools-dev)
+DiskANN/gperftools/
