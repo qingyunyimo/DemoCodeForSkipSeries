@@ -10,8 +10,6 @@
 
 `DiskANN/` 用于构建 Vamana 图索引、PCA 导航数据与 PQ 数据；`SkipDisk/` 负责加载索引并执行搜索。
 
-## 保留的搜索方法
-
 | 模式 | 图遍历距离 | 候选重排数据来源 | SSD 查询 I/O |
 |---|---|---|---|
 | `disk` | 内存中的 PCA 导航向量，前缀维距离作为下界 | 从 `*_data_sector.bin` 读取的磁盘向量 | 有 |
@@ -79,12 +77,12 @@ SkipDisk/build/tests/search_pca_index
 5. 可选生成精确 ground truth；
 6. 串行执行 `disk`、`memory`、`pq-memory` 查询。
 
-对 `/mnt/nvme/openai` 执行完整流程：
+执行完整流程示例（将 `/path/to/data` 与 `<dataset>` 替换为你的数据集目录与名称）：
 
 ```bash
 ./tools/pca_diskann_pipeline.py all \
-  --data-dir /mnt/nvme/openai \
-  --dataset openai \
+  --data-dir /path/to/data \
+  --dataset <dataset> \
   --modes disk,memory,pq-memory \
   --navi-dim 512 --pq-chunks 128 \
   -R 64 --build-L 100 \
