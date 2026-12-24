@@ -66,6 +66,14 @@ namespace pipeann {
       }
 
       candidates[marker].visited = true;
+      // Speculatively prefetch the next unvisited candidate's adjacency list.
+      for (uint32_t next = marker + 1; next < candidate_count; ++next) {
+        if (!candidates[next].visited) {
+          const char *next_nhood = get_navi_buf(candidates[next].id) + navi_data_len_ + sizeof(float);
+          prefetch_vector(next_nhood, 256);
+          break;
+        }
+      }
       char *node_buf = get_navi_buf(candidates[marker].id);
       const char *nhood_buf = node_buf + navi_data_len_ + sizeof(float);
       const uint32_t neighbor_count = *reinterpret_cast<const uint32_t *>(nhood_buf);
@@ -73,9 +81,13 @@ namespace pipeann {
       const uint32_t bounded_neighbor_count =
           std::min<uint32_t>(neighbor_count, static_cast<uint32_t>(max_degree));
       uint32_t unseen_count = 0;
+      constexpr uint32_t kEarlyPrefetchWindow = 8;
       for (uint32_t i = 0; i < bounded_neighbor_count; ++i) {
         const uint32_t id = neighbor_ids[i];
         if (id < num_points && visited.insert(id).second) {
+          if (unseen_count < kEarlyPrefetchWindow) {
+            nbr_handler->prefetch_code(id);
+          }
           unseen[unseen_count++] = id;
         }
       }
@@ -109,7 +121,21 @@ namespace pipeann {
 
     std::vector<Neighbor> exact;
     exact.reserve(candidate_count);
+    // Prefetch only the leading cache lines of upcoming rerank vectors so we hide
+    // initial DRAM latency without overflowing hardware Line Fill Buffers; the HW
+    // stream prefetcher handles the rest of each contiguous vector.
+    const size_t rerank_pf_bytes = std::min<size_t>(base_vecs_dim_ * sizeof(T), 512);
+    for (uint32_t p = 0; p < std::min<uint32_t>(candidate_count, 2); ++p) {
+      prefetch_vector(reinterpret_cast<const char *>(
+                          base_vecs_ + static_cast<size_t>(candidates[p].id) * base_vecs_dim_),
+                      rerank_pf_bytes);
+    }
     for (uint32_t i = 0; i < candidate_count; ++i) {
+      if (i + 2 < candidate_count) {
+        prefetch_vector(reinterpret_cast<const char *>(
+                            base_vecs_ + static_cast<size_t>(candidates[i + 2].id) * base_vecs_dim_),
+                        rerank_pf_bytes);
+      }
       const uint32_t id = candidates[i].id;
       const T *base = base_vecs_ + static_cast<size_t>(id) * base_vecs_dim_;
       exact.emplace_back(id, dist_cmp->compare(query, base, static_cast<unsigned>(data_dim)), false);

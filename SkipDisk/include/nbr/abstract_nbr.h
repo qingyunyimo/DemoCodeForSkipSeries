@@ -46,6 +46,9 @@ namespace pipeann {
     }
     virtual void initialize_query(const T *query, QueryBuffer<T> *query_buf) {
     }
+    // Hint the CPU to prefetch cached neighbor representation (e.g., PQ code) for id.
+    virtual void prefetch_code(uint32_t id) const {
+    }
     // Compute dists using assymetric distance computation.
     virtual void compute_dists(QueryBuffer<T> *query_buf, const uint32_t *ids, const uint64_t n_ids) {
     }

@@ -52,13 +52,19 @@ namespace pipeann {
     void initialize_query(const T *query, QueryBuffer<T> *query_buf) {
       return pq_table.populate_chunk_distances(query, query_buf->nbr_ctx_scratch);
     }
+    void prefetch_code(uint32_t id) const override {
+      if (id < this->npoints) {
+        const uint64_t n_chunks = pq_table.n_chunks;
+        prefetch_code_bytes(this->data.data() + static_cast<size_t>(id) * n_chunks, n_chunks);
+      }
+    }
+
     // call initialize_query first!
     // output to query_buf->aligned_dist_scratch
     void compute_dists(QueryBuffer<T> *query_buf, const uint32_t *ids, const uint64_t n_ids) {
       pq_mu.lock_shared();
-      aggregate_coords(ids, n_ids, this->data.data(), pq_table.n_chunks, query_buf->nbr_vec_scratch);
-      pq_dist_lookup(query_buf->nbr_vec_scratch, n_ids, pq_table.n_chunks, query_buf->nbr_ctx_scratch,
-                     query_buf->aligned_dist_scratch);
+      pq_dist_lookup_direct(ids, n_ids, this->data.data(), pq_table.n_chunks, query_buf->nbr_ctx_scratch,
+                            query_buf->aligned_dist_scratch);
       pq_mu.unlock_shared();
     }
 
@@ -251,18 +257,109 @@ namespace pipeann {
     std::vector<uint8_t> data;
     FixedChunkPQTable<T> pq_table;
 
+    static inline void prefetch_code_bytes(const uint8_t *ptr, const uint64_t code_bytes) {
+      for (uint64_t off = 0; off < code_bytes; off += 64) {
+        _mm_prefetch(reinterpret_cast<const char *>(ptr + off), _MM_HINT_T0);
+      }
+      if (code_bytes > 0) {
+        _mm_prefetch(reinterpret_cast<const char *>(ptr + code_bytes - 1), _MM_HINT_T0);
+      }
+    }
+
+    inline void pq_dist_lookup_direct(const uint32_t *ids, const uint64_t n_ids, const uint8_t *all_coords,
+                                      const uint64_t pq_nchunks, const float *pq_dists, float *dists_out) {
+      // Zero-copy 8-way blocked asymmetric PQ distance computation with pipelined
+      // software prefetching of upcoming PQ codes. Eliminates aggregate_coords memcpy,
+      // keeps accumulators in registers, and hides random DRAM latency via MLP.
+      constexpr uint64_t kBlock = 8;
+      const uint64_t prefetch_ahead =
+          std::min<uint64_t>(16, std::max<uint64_t>(8, 512 / std::max<uint64_t>(pq_nchunks, uint64_t{1})));
+      const uint64_t prime = std::min(n_ids, prefetch_ahead);
+      for (uint64_t i = 0; i < prime; ++i) {
+        prefetch_code_bytes(all_coords + static_cast<size_t>(ids[i]) * pq_nchunks, pq_nchunks);
+      }
+
+      uint64_t i = 0;
+      for (; i + kBlock <= n_ids; i += kBlock) {
+        const uint64_t pf_start = i + prefetch_ahead;
+        const uint64_t pf_end = std::min(n_ids, pf_start + kBlock);
+        for (uint64_t p = pf_start; p < pf_end; ++p) {
+          prefetch_code_bytes(all_coords + static_cast<size_t>(ids[p]) * pq_nchunks, pq_nchunks);
+        }
+
+        const uint8_t *c0 = all_coords + static_cast<size_t>(ids[i + 0]) * pq_nchunks;
+        const uint8_t *c1 = all_coords + static_cast<size_t>(ids[i + 1]) * pq_nchunks;
+        const uint8_t *c2 = all_coords + static_cast<size_t>(ids[i + 2]) * pq_nchunks;
+        const uint8_t *c3 = all_coords + static_cast<size_t>(ids[i + 3]) * pq_nchunks;
+        const uint8_t *c4 = all_coords + static_cast<size_t>(ids[i + 4]) * pq_nchunks;
+        const uint8_t *c5 = all_coords + static_cast<size_t>(ids[i + 5]) * pq_nchunks;
+        const uint8_t *c6 = all_coords + static_cast<size_t>(ids[i + 6]) * pq_nchunks;
+        const uint8_t *c7 = all_coords + static_cast<size_t>(ids[i + 7]) * pq_nchunks;
+
+        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+        float acc4 = 0.0f, acc5 = 0.0f, acc6 = 0.0f, acc7 = 0.0f;
+        const float *lut = pq_dists;
+        for (uint64_t chunk = 0; chunk < pq_nchunks; ++chunk, lut += 256) {
+          acc0 += lut[c0[chunk]];
+          acc1 += lut[c1[chunk]];
+          acc2 += lut[c2[chunk]];
+          acc3 += lut[c3[chunk]];
+          acc4 += lut[c4[chunk]];
+          acc5 += lut[c5[chunk]];
+          acc6 += lut[c6[chunk]];
+          acc7 += lut[c7[chunk]];
+        }
+        dists_out[i + 0] = acc0;
+        dists_out[i + 1] = acc1;
+        dists_out[i + 2] = acc2;
+        dists_out[i + 3] = acc3;
+        dists_out[i + 4] = acc4;
+        dists_out[i + 5] = acc5;
+        dists_out[i + 6] = acc6;
+        dists_out[i + 7] = acc7;
+      }
+
+      if (i < n_ids) {
+        const uint64_t rem = n_ids - i;
+        const uint8_t *ptrs[kBlock];
+        float acc[kBlock] = {0.0f};
+        for (uint64_t j = 0; j < rem; ++j) {
+          ptrs[j] = all_coords + static_cast<size_t>(ids[i + j]) * pq_nchunks;
+        }
+        const float *lut = pq_dists;
+        for (uint64_t chunk = 0; chunk < pq_nchunks; ++chunk, lut += 256) {
+          for (uint64_t j = 0; j < rem; ++j) {
+            acc[j] += lut[ptrs[j][chunk]];
+          }
+        }
+        for (uint64_t j = 0; j < rem; ++j) {
+          dists_out[i + j] = acc[j];
+        }
+      }
+    }
+
     inline void aggregate_coords(const unsigned *ids, const uint64_t n_ids, const uint8_t *all_coords,
                                  const uint64_t ndims, uint8_t *out) {
+      // Keep a sliding window of random PQ codes in flight to exploit MLP.
+      const uint64_t prefetch_ahead =
+          std::min<uint64_t>(16, std::max<uint64_t>(4, 512 / std::max<uint64_t>(ndims, uint64_t{1})));
+      const uint64_t prime = std::min(n_ids, prefetch_ahead);
+      for (uint64_t i = 0; i < prime; i++) {
+        prefetch_code_bytes(all_coords + static_cast<size_t>(ids[i]) * ndims, ndims);
+      }
       for (uint64_t i = 0; i < n_ids; i++) {
-        memcpy(out + i * ndims, all_coords + ids[i] * ndims, ndims * sizeof(uint8_t));
+        if (i + prefetch_ahead < n_ids) {
+          prefetch_code_bytes(all_coords + static_cast<size_t>(ids[i + prefetch_ahead]) * ndims, ndims);
+        }
+        memcpy(out + i * ndims, all_coords + static_cast<size_t>(ids[i]) * ndims, ndims * sizeof(uint8_t));
       }
     }
 
     inline void prefetch_chunk_dists(const float *ptr) {
-      _mm_prefetch((char *) ptr, _MM_HINT_NTA);
-      _mm_prefetch((char *) (ptr + 64), _MM_HINT_NTA);
-      _mm_prefetch((char *) (ptr + 128), _MM_HINT_NTA);
-      _mm_prefetch((char *) (ptr + 192), _MM_HINT_NTA);
+      _mm_prefetch((char *) ptr, _MM_HINT_T0);
+      _mm_prefetch((char *) (ptr + 64), _MM_HINT_T0);
+      _mm_prefetch((char *) (ptr + 128), _MM_HINT_T0);
+      _mm_prefetch((char *) (ptr + 192), _MM_HINT_T0);
     }
 
     inline void pq_dist_lookup(const uint8_t *pq_ids, const uint64_t n_pts, const uint64_t pq_nchunks,

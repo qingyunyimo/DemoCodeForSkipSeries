@@ -47,6 +47,11 @@ namespace pipeann {
       stats->n_cmps++;
     }
 
+    std::vector<uint32_t> unseen(max_degree);
+    const size_t navi_pf_bytes = std::min<size_t>(navi_data_len_, 512);
+    const uint32_t navi_prefetch_ahead =
+        static_cast<uint32_t>(std::min<size_t>(8, std::max<size_t>(3, 2048 / std::max<size_t>(navi_pf_bytes, 64))));
+
     while (cursor < candidate_count) {
       uint32_t marker = cursor;
       while (marker < candidate_count && candidates[marker].visited) {
@@ -57,6 +62,14 @@ namespace pipeann {
       }
 
       candidates[marker].visited = true;
+      // Speculatively prefetch the next unvisited candidate's adjacency list.
+      for (uint32_t next = marker + 1; next < candidate_count; ++next) {
+        if (!candidates[next].visited) {
+          prefetch_vector(get_navi_buf(candidates[next].id) + navi_data_len_, 256);
+          break;
+        }
+      }
+
       char *node_buf = get_navi_buf(candidates[marker].id);
       const char *nhood_buf = node_buf + navi_data_len_;
       const uint32_t neighbor_count = *reinterpret_cast<const uint32_t *>(nhood_buf);
@@ -64,13 +77,23 @@ namespace pipeann {
       const uint32_t bounded_neighbor_count =
           std::min<uint32_t>(neighbor_count, static_cast<uint32_t>(max_degree));
 
-      uint32_t best_insert = candidate_count;
+      uint32_t unseen_count = 0;
       for (uint32_t i = 0; i < bounded_neighbor_count; ++i) {
         const uint32_t id = neighbor_ids[i];
-        if (id >= num_points || !visited.insert(id).second) {
-          continue;
+        if (id < num_points && visited.insert(id).second) {
+          if (unseen_count < navi_prefetch_ahead) {
+            prefetch_vector(get_navi_buf(id), navi_pf_bytes);
+          }
+          unseen[unseen_count++] = id;
         }
+      }
 
+      uint32_t best_insert = candidate_count;
+      for (uint32_t i = 0; i < unseen_count; ++i) {
+        if (i + navi_prefetch_ahead < unseen_count) {
+          prefetch_vector(get_navi_buf(unseen[i + navi_prefetch_ahead]), navi_pf_bytes);
+        }
+        const uint32_t id = unseen[i];
         const float distance =
             l2_sqr(pca_query, reinterpret_cast<const float *>(get_navi_buf(id)), navi_dim_);
         if (stats != nullptr) {
@@ -97,7 +120,18 @@ namespace pipeann {
 
     std::vector<Neighbor> exact;
     exact.reserve(candidate_count);
+    const size_t rerank_pf_bytes = std::min<size_t>(base_vecs_dim_ * sizeof(T), 512);
+    for (uint32_t p = 0; p < std::min<uint32_t>(candidate_count, 2); ++p) {
+      prefetch_vector(reinterpret_cast<const char *>(
+                          base_vecs_ + static_cast<size_t>(candidates[p].id) * base_vecs_dim_),
+                      rerank_pf_bytes);
+    }
     for (uint32_t i = 0; i < candidate_count; ++i) {
+      if (i + 2 < candidate_count) {
+        prefetch_vector(reinterpret_cast<const char *>(
+                            base_vecs_ + static_cast<size_t>(candidates[i + 2].id) * base_vecs_dim_),
+                        rerank_pf_bytes);
+      }
       const uint32_t id = candidates[i].id;
       const T *base = base_vecs_ + static_cast<size_t>(id) * base_vecs_dim_;
       exact.emplace_back(id, dist_cmp->compare(query, base, static_cast<unsigned>(data_dim)), false);
