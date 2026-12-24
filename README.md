@@ -92,7 +92,8 @@ Example end-to-end run (replace `/path/to/data` and `<dataset>` with your datase
   --navi-dim 512 --pq-chunks 128 \
   -R 64 --build-L 100 \
   -K 10 --beam-width 4 --loader-threads 8 \
-  --search-L 50,100,200
+  --search-L 50,100,200 \
+  --pca-mode simd-trunc --online-pca
 ```
 
 By default, completed intermediate artifacts are reused automatically to support resuming large runs; pass `--force` to rebuild all stages. If the C++ projects have not been compiled yet, pass `--build-projects`. When an existing CMake cache comes from a different source directory, specify fresh build directories:
@@ -130,10 +131,27 @@ Using `tools/pca_diskann_pipeline.py` is recommended to generate all files autom
 ## Running Search Directly
 
 ```text
-search_pca_index <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir> \
+search_pca_index [--pca-mode <scheme>] [--online-pca] \
+  <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir> \
   <truth.bin|-> <base.bin|-> <K> <beam_width> <loader_threads> \
   <L1[,L2,...]> [L3 ...]
 ```
+
+### Query PCA Projection Options (`--pca-mode` / `--online-pca`)
+
+In `memory` and `pq-memory` modes, graph traversal uses only the first `navi_dim` projected dimensions while exact reranking uses the original raw vectors, so query projection can be truncated to $D \times d_{\text{navi}}$ without any accuracy loss (`disk` mode automatically retains all $D$ dimensions because SSD vectors are stored in rotated PCA space).
+
+| `--pca-mode` | Precision & Backend | Projected Dims (`memory`/`pq-memory`) | Fused Bias ($-\mu P$) | Notes |
+|---|---|---|---|---|
+| `eigen-full` | Eigen FP64 | Full $D$ | No | Original baseline |
+| `eigen-trunc` | Eigen FP64 | $d_{\text{navi}}$ | No | Truncated baseline |
+| `blas-full` | CBLAS/MKL FP32 | Full $D$ | Yes | Full FP32 BLAS (use `MKL_NUM_THREADS=1` for single-thread serving) |
+| `blas-trunc` | CBLAS/MKL FP32 | $d_{\text{navi}}$ | Yes | Truncated FP32 BLAS |
+| `simd-trunc` *(default)* | AVX-512 FP32 (128-col strip FMA) | $d_{\text{navi}}$ | Yes | Lossless, fastest exact single-query projection |
+| `bf16-trunc` | AVX-512 BF16 weights + FP32 FMA | $d_{\text{navi}}$ | Yes | Half projection-matrix cache footprint |
+
+- **`--online-pca`**: When passed, runs per-query `project_one()` inside the timed search loop so `QPS` and `AvgLat(us)` measure true end-to-end online latency (PCA projection + graph traversal + exact reranking). Without `--online-pca`, queries are pre-projected in batch before the `L` sweep (both `batch_proj_us/q` and `online_proj_us/q` are always reported in the `[PCA]` summary line).
+- Both `--pca-mode` and `--online-pca` are also supported by `tools/pca_diskann_pipeline.py`.
 
 Examples:
 
@@ -143,13 +161,15 @@ SkipDisk/build/tests/search_pca_index \
   disk /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin - 10 32 8 50,100,200
 
-# In-memory PCA mode: original vectors preloaded in RAM
+# In-memory PCA mode with AVX-512 truncated projection included in end-to-end latency
 SkipDisk/build/tests/search_pca_index \
+  --pca-mode simd-trunc --online-pca \
   memory /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin /data/sift_base.bin 10 32 8 50,100,200
 
-# In-memory PCA+PQ mode: PQ traversal with exact reranking on original in-memory vectors
+# In-memory PCA+PQ mode comparing BF16 truncated projection
 SkipDisk/build/tests/search_pca_index \
+  --pca-mode bf16-trunc --online-pca \
   pq-memory /data/index/diskann_sift /data/sift_query.bin /data/pca \
   /data/sift_groundtruth.bin /data/sift_base.bin 10 32 8 50,100,200
 ```

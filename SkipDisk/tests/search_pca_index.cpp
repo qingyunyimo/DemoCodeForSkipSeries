@@ -15,7 +15,7 @@
 #include "nbr/pq_nbr.h"
 #include "ssd_index.h"
 #include "utils.h"
-#include "utils/matrix.h"
+#include "utils/pca_projector.h"
 
 namespace {
 
@@ -31,10 +31,10 @@ std::string join_path(const std::string &dir, const std::string &name) {
   return dir + "/" + name;
 }
 
-std::vector<uint64_t> parse_l_values(int argc, char **argv, int first, uint64_t k) {
+std::vector<uint64_t> parse_l_values(const std::vector<std::string> &args, size_t first, uint64_t k) {
   std::vector<uint64_t> values;
-  for (int i = first; i < argc; ++i) {
-    std::stringstream fields(argv[i]);
+  for (size_t i = first; i < args.size(); ++i) {
+    std::stringstream fields(args[i]);
     std::string field;
     while (std::getline(fields, field, ',')) {
       if (field.empty()) continue;
@@ -50,25 +50,58 @@ std::vector<uint64_t> parse_l_values(int argc, char **argv, int first, uint64_t 
   return values;
 }
 
+void print_usage(const char *program) {
+  std::cerr
+      << "Usage: " << program
+      << " [--pca-mode <eigen-full|eigen-trunc|blas-full|blas-trunc|simd-trunc|bf16-trunc>]"
+         " [--online-pca]"
+         " <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir>"
+         " <truth.bin|-> <base.bin|-> <K> <beam_width> <loader_threads> <L1[,L2,...]> [L3 ...]\n";
+}
+
 int run_search(int argc, char **argv) {
-  if (argc < 11) {
-    std::cerr
-        << "Usage: " << argv[0]
-        << " <disk|memory|pq-memory> <index_prefix> <query.bin> <pca_dir>"
-           " <truth.bin|-> <base.bin|-> <K> <beam_width> <loader_threads> <L1[,L2,...]> [L3 ...]\n";
+  pipeann::PCAProjMode pca_mode = pipeann::PCAProjMode::SIMD_TRUNC;
+  bool online_pca = false;
+  std::vector<std::string> positional;
+  positional.reserve(static_cast<size_t>(argc));
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "-h" || arg == "--help") {
+      print_usage(argv[0]);
+      return 0;
+    }
+    if (arg == "--pca-mode") {
+      if (i + 1 >= argc) throw std::invalid_argument("--pca-mode requires a value");
+      pca_mode = pipeann::parse_pca_proj_mode(argv[++i]);
+      continue;
+    }
+    if (arg.rfind("--pca-mode=", 0) == 0) {
+      pca_mode = pipeann::parse_pca_proj_mode(arg.substr(std::strlen("--pca-mode=")));
+      continue;
+    }
+    if (arg == "--online-pca") {
+      online_pca = true;
+      continue;
+    }
+    positional.push_back(arg);
+  }
+
+  if (positional.size() < 10) {
+    print_usage(argv[0]);
     return 2;
   }
 
-  const SearchMode mode = parse_mode(argv[1]);
-  const std::string index_prefix = argv[2];
-  const std::string query_path = argv[3];
-  const std::string pca_dir = argv[4];
-  const std::string truth_path = argv[5];
-  const std::string base_path = argv[6];
-  const uint64_t k = std::stoull(argv[7]);
-  const uint64_t beam_width = std::stoull(argv[8]);
-  const uint32_t loader_threads = static_cast<uint32_t>(std::stoul(argv[9]));
-  const std::vector<uint64_t> l_values = parse_l_values(argc, argv, 10, k);
+  const SearchMode mode = parse_mode(positional[0]);
+  const std::string index_prefix = positional[1];
+  const std::string query_path = positional[2];
+  const std::string pca_dir = positional[3];
+  const std::string truth_path = positional[4];
+  const std::string base_path = positional[5];
+  const uint64_t k = std::stoull(positional[6]);
+  const uint64_t beam_width = std::stoull(positional[7]);
+  const uint32_t loader_threads = static_cast<uint32_t>(std::stoul(positional[8]));
+  const std::vector<uint64_t> l_values = parse_l_values(positional, 9, k);
 
   if (k == 0 || beam_width == 0 || loader_threads == 0) {
     throw std::invalid_argument("K, beam_width, and loader_threads must be positive");
@@ -82,25 +115,21 @@ int run_search(int argc, char **argv) {
   size_t query_dim = 0;
   pipeann::load_bin<float>(query_path, queries, query_count, query_dim);
 
-  Matrix<float> transformed_queries(const_cast<char *>(query_path.c_str()));
-  Matrix<float> projection(const_cast<char *>(join_path(pca_dir, "3.bin").c_str()));
+  float *proj_raw = nullptr;
+  size_t proj_rows = 0;
+  size_t proj_cols = 0;
+  pipeann::load_bin<float>(join_path(pca_dir, "3.bin"), proj_raw, proj_rows, proj_cols);
+
   float *mean = nullptr;
   size_t mean_count = 0;
   size_t mean_dim = 0;
   pipeann::load_bin<float>(join_path(pca_dir, "pcamean.bin"), mean, mean_count, mean_dim);
-  if (mean_count != 1 || mean_dim != query_dim || transformed_queries.d != query_dim ||
-      projection.n != query_dim) {
+  if (mean_count != 1 || mean_dim != query_dim || proj_rows != query_dim) {
     delete[] queries;
+    delete[] proj_raw;
     delete[] mean;
     throw std::runtime_error("query, PCA mean, or projection dimensions do not match");
   }
-  for (size_t i = 0; i < transformed_queries.n; ++i) {
-    for (size_t d = 0; d < transformed_queries.d; ++d) {
-      transformed_queries.data[i * transformed_queries.d + d] -= mean[d];
-    }
-  }
-  transformed_queries = mul(transformed_queries, projection);
-  delete[] mean;
 
   unsigned *truth_ids = nullptr;
   float *truth_dists = nullptr;
@@ -130,12 +159,55 @@ int run_search(int argc, char **argv) {
   if (load_result != 0) return load_result;
   if (mode != SearchMode::PCA_DISK_SEARCH && index.load_base_vectors(base_path) != 0) return 1;
 
+  // Disk mode stores full rotated PCA vectors on SSD and therefore requires all query_dim
+  // projected dimensions; memory and pq-memory modes only need the first navi_dim_ dimensions.
+  const size_t target_out_dim =
+      (mode == SearchMode::PCA_DISK_SEARCH) ? query_dim : static_cast<size_t>(index.navi_dim_);
+  if (mode == SearchMode::PCA_DISK_SEARCH && pipeann::pca_proj_mode_is_truncated(pca_mode)) {
+    std::cout << "[PCA] Note: disk mode requires full " << query_dim
+              << " projected dims for SSD reranking; running "
+              << pipeann::pca_proj_mode_name(pca_mode) << " with out_dim=" << target_out_dim << ".\n";
+  }
+
+  pipeann::PCAProjector projector;
+  projector.init(pca_mode, proj_raw, query_dim, proj_cols, mean, target_out_dim);
+  delete[] proj_raw;
+  delete[] mean;
+
+  const size_t pca_out_dim = projector.output_dim();
+  std::vector<float> transformed_queries(query_count * pca_out_dim);
+
+  // Measure both batch projection time and single-query online projection time.
+  const auto batch_t0 = std::chrono::steady_clock::now();
+  projector.project_batch(queries, query_count, transformed_queries.data());
+  const double batch_us =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - batch_t0).count() /
+      static_cast<double>(query_count);
+
+  std::vector<float> single_buf(pca_out_dim);
+  const auto online_t0 = std::chrono::steady_clock::now();
+  for (size_t i = 0; i < query_count; ++i) {
+    projector.project_one(queries + i * query_dim, single_buf.data());
+  }
+  const double online_us =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - online_t0).count() /
+      static_cast<double>(query_count);
+
+  std::cout << std::fixed << std::setprecision(2)
+            << "[PCA] mode=" << pipeann::pca_proj_mode_name(pca_mode)
+            << " in_dim=" << query_dim << " out_dim=" << pca_out_dim
+            << " mat_KB=" << (static_cast<double>(projector.matrix_bytes()) / 1024.0)
+            << " batch_proj_us/q=" << batch_us
+            << " online_proj_us/q=" << online_us
+            << " timing=" << (online_pca ? "online-included" : "search-only") << '\n';
+
   std::cout << std::fixed << std::setprecision(2)
             << std::setw(8) << "L" << std::setw(14) << "QPS" << std::setw(16) << "AvgLat(us)"
             << std::setw(14) << "MeanHops" << std::setw(12) << "MeanIOs";
   if (calculate_recall) std::cout << std::setw(14) << ("Recall@" + std::to_string(k));
   std::cout << '\n';
 
+  std::vector<float> online_pca_query(pca_out_dim);
   for (const uint64_t l : l_values) {
     std::vector<uint32_t> result_ids(query_count * k);
     std::vector<float> result_dists(query_count * k);
@@ -144,23 +216,35 @@ int run_search(int argc, char **argv) {
 
     if (mode == SearchMode::PCA_DISK_SEARCH) {
       for (int64_t i = 0; i < static_cast<int64_t>(query_count); ++i) {
-        index.skipdisk_pca_search(transformed_queries.data + i * transformed_queries.d, k, l,
-                                  result_ids.data() + i * k, result_dists.data() + i * k,
-                                  beam_width, stats.data() + i);
+        const float *pca_q = transformed_queries.data() + i * pca_out_dim;
+        if (online_pca) {
+          projector.project_one(queries + i * query_dim, online_pca_query.data());
+          pca_q = online_pca_query.data();
+        }
+        index.skipdisk_pca_search(pca_q, k, l, result_ids.data() + i * k,
+                                  result_dists.data() + i * k, beam_width, stats.data() + i);
       }
     } else if (mode == SearchMode::PCA_MEMORY_SEARCH) {
       for (int64_t i = 0; i < static_cast<int64_t>(query_count); ++i) {
-        index.pca_memory_search(queries + i * query_dim,
-                                transformed_queries.data + i * transformed_queries.d,
-                                transformed_queries.d, k, l, result_ids.data() + i * k,
-                                result_dists.data() + i * k, stats.data() + i);
+        const float *pca_q = transformed_queries.data() + i * pca_out_dim;
+        if (online_pca) {
+          projector.project_one(queries + i * query_dim, online_pca_query.data());
+          pca_q = online_pca_query.data();
+        }
+        index.pca_memory_search(queries + i * query_dim, pca_q, pca_out_dim, k, l,
+                                result_ids.data() + i * k, result_dists.data() + i * k,
+                                stats.data() + i);
       }
     } else {
       for (int64_t i = 0; i < static_cast<int64_t>(query_count); ++i) {
-        index.pca_pq_memory_search(queries + i * query_dim,
-                                   transformed_queries.data + i * transformed_queries.d,
-                                   transformed_queries.d, k, l, result_ids.data() + i * k,
-                                   result_dists.data() + i * k, stats.data() + i);
+        const float *pca_q = transformed_queries.data() + i * pca_out_dim;
+        if (online_pca) {
+          projector.project_one(queries + i * query_dim, online_pca_query.data());
+          pca_q = online_pca_query.data();
+        }
+        index.pca_pq_memory_search(queries + i * query_dim, pca_q, pca_out_dim, k, l,
+                                   result_ids.data() + i * k, result_dists.data() + i * k,
+                                   stats.data() + i);
       }
     }
 

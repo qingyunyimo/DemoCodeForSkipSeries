@@ -436,12 +436,16 @@ def search(
             required.extend([paths.navi_bit_graph, paths.pq_pivots, paths.pq_compressed])
             base_arg = base.path
         require_outputs(required, f"{mode} search prerequisite check")
-        log(f"search mode={mode} (query loop is serial)")
-        run([
-            binaries["search"], mode, paths.index_prefix, query.path,
+        log(f"search mode={mode} pca_mode={args.pca_mode} online_pca={args.online_pca} (query loop is serial)")
+        cmd: list[object] = [binaries["search"], "--pca-mode", args.pca_mode]
+        if args.online_pca:
+            cmd.append("--online-pca")
+        cmd.extend([
+            mode, paths.index_prefix, query.path,
             paths.output_dir, truth_arg, base_arg, args.k, args.beam_width,
             args.loader_threads, l_values,
         ])
+        run(cmd)
 
 
 def parse_modes(value: str) -> list[str]:
@@ -506,6 +510,17 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--beam-width", type=positive_int, default=4)
     result.add_argument("--loader-threads", type=positive_int, default=4)
     result.add_argument("--search-L", dest="search_l", type=parse_l_values, default=[50, 100, 200])
+    result.add_argument(
+        "--pca-mode",
+        choices=("eigen-full", "eigen-trunc", "blas-full", "blas-trunc", "simd-trunc", "bf16-trunc"),
+        default="simd-trunc",
+        help="query PCA projection implementation (default: simd-trunc)",
+    )
+    result.add_argument(
+        "--online-pca",
+        action="store_true",
+        help="run query PCA projection inside the timed search loop for end-to-end latency",
+    )
     result.add_argument("--compute-truth", action="store_true", help="compute exact K-NN truth before search")
     result.add_argument("--force", action="store_true", help="rebuild outputs even if they exist")
     result.add_argument("--build-projects", action="store_true", help="configure and compile both CMake projects before running")
